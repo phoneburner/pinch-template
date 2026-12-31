@@ -44,25 +44,32 @@ USER dev
 # Install Composer dependencies and generate application files
 ARG PINCH_GIT_COMMIT="undefined"
 ENV PINCH_GIT_COMMIT=${PINCH_GIT_COMMIT}
-RUN --mount=type=cache,mode=0777,uid=$USER_UID,gid=$USER_GID,target=/app/build/composer \
+RUN --mount=type=cache,mode=0700,uid=$USER_UID,gid=$USER_GID,target=/app/build/composer \
     --mount=type=secret,id=GITHUB_TOKEN,env=GITHUB_TOKEN,required=false <<-EOF
-    set -eux
+    set -eu
     mkdir -p /app/storage
-    find /app/storage -type d -exec chmod 0777 {} \;
-    find /app/storage -type f -exec chmod 0666 {} \;
-    [ -n "${GITHUB_TOKEN}" ] && composer config --global github-oauth.github.com ${GITHUB_TOKEN}
-    export PINCH_APP_KEY=$(head -c 32 /dev/urandom | base64) # temporary key for build
+    find /app/storage -type d -exec chmod 0750 {} +
+    find /app/storage -type f -exec chmod 0640 {} +
+    rm -f /app/build/composer/auth.json
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        COMPOSER_AUTH="$(php -r 'echo json_encode(["github-oauth" => ["github.com" => getenv("GITHUB_TOKEN")]], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);')"
+        export COMPOSER_AUTH
+    fi
+    PINCH_APP_KEY="$(head -c 32 /dev/urandom | base64)" # temporary key for build
+    export PINCH_APP_KEY
     composer install --classmap-authoritative --no-dev
     composer audit # Fail the build if vulnerabilities are found (can be adjusted with --ignore-severity option)
+    unset COMPOSER_AUTH GITHUB_TOKEN
     pinch orm:generate-proxies
     pinch routing:cache
 
     # Set the application version in the welcome view
     sed -i "s/v.0.0.0/v.0.0.0-${PINCH_GIT_COMMIT:0:9}/" "/app/resources/views/welcome.html"
 
-    # Remove the storage cache and auth.json file to avoid baking the them into the build
+    # Remove the storage config cache to avoid baking it into the build
     rm -f /app/storage/bootstrap/config.cache.php
-    rm -f /app/build/composer/auth.json
+    find /app/storage -type d -exec chmod 0750 {} +
+    find /app/storage -type f -exec chmod 0640 {} +
 EOF
 
 FROM redocly/cli AS production-redocly
